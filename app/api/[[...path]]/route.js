@@ -118,39 +118,65 @@ async function handler(req, { params }) {
       if (!auditDoc) return NextResponse.json({ ok: false, error: 'audit not found' }, { status: 404 })
 
       const jobId = uuidv4()
-      const items = formats.filter(f => FORMAT_META[f]).map(fid => ({
-        id: uuidv4(), formatId: fid, label: FORMAT_META[fid].label, category: FORMAT_META[fid].category, status: 'pending'
-      }))
+      // For each selected format, create 2 variant items
+      const validFormats = formats.filter(f => FORMAT_META[f])
+      const items = []
+      for (const fid of validFormats) {
+        for (let v = 1; v <= 2; v++) {
+          items.push({
+            id: uuidv4(), formatId: fid, variant: v,
+            label: FORMAT_META[fid].label, category: FORMAT_META[fid].category,
+            status: 'pending'
+          })
+        }
+      }
       const job = { id: jobId, auditId, status: 'running', total: items.length, items, createdAt: new Date().toISOString() }
       await dbi.collection('jobs').insertOne(job)
 
-      // fire-and-forget: kick off generation in parallel (max 3 concurrent)
+      // fire-and-forget: kick off generation per FORMAT (each call returns 2 variants)
       ;(async () => {
         const concurrency = 3
         let idx = 0
         const work = async () => {
-          while (idx < items.length) {
+          while (idx < validFormats.length) {
             const myIdx = idx++
-            const it = items[myIdx]
+            const fid = validFormats[myIdx]
+            const variantItems = items.filter(it => it.formatId === fid)
             try {
-              await dbi.collection('jobs').updateOne({ id: jobId, 'items.id': it.id }, { $set: { 'items.$.status': 'running' } })
-              const prompt = buildPrompt(auditDoc.audit, it.formatId, auditDoc.brand)
-              const res = await runPython({ action: 'image', prompt, quality: 'low' }, 120000)
-              const img = res.images?.[0]
-              if (!img) throw new Error('no image returned')
               await dbi.collection('jobs').updateOne(
-                { id: jobId, 'items.id': it.id },
-                { $set: { 'items.$.status': 'done', 'items.$.url': img.url, 'items.$.filename': img.filename } }
+                { id: jobId },
+                { $set: { 'items.$[el].status': 'running' } },
+                { arrayFilters: [{ 'el.formatId': fid }] }
               )
+              const prompt = buildPrompt(auditDoc.audit, fid, auditDoc.brand)
+              const res = await runPython({ action: 'image', prompt, quality: 'high', n: 2 }, 240000)
+              const imgs = res.images || []
+              for (let i = 0; i < variantItems.length; i++) {
+                const it = variantItems[i]
+                const img = imgs[i] || imgs[0]
+                if (img) {
+                  await dbi.collection('jobs').updateOne(
+                    { id: jobId, 'items.id': it.id },
+                    { $set: { 'items.$.status': 'done', 'items.$.url': img.url, 'items.$.filename': img.filename } }
+                  )
+                } else {
+                  await dbi.collection('jobs').updateOne(
+                    { id: jobId, 'items.id': it.id },
+                    { $set: { 'items.$.status': 'error', 'items.$.error': 'no image returned' } }
+                  )
+                }
+              }
             } catch (e) {
-              await dbi.collection('jobs').updateOne(
-                { id: jobId, 'items.id': it.id },
-                { $set: { 'items.$.status': 'error', 'items.$.error': String(e.message || e) } }
-              )
+              for (const it of variantItems) {
+                await dbi.collection('jobs').updateOne(
+                  { id: jobId, 'items.id': it.id },
+                  { $set: { 'items.$.status': 'error', 'items.$.error': String(e.message || e) } }
+                )
+              }
             }
           }
         }
-        await Promise.all(Array.from({length: Math.min(concurrency, items.length)}, work))
+        await Promise.all(Array.from({length: Math.min(concurrency, validFormats.length)}, work))
         // finalize
         const final = await dbi.collection('jobs').findOne({ id: jobId })
         const allErr = final.items.every(i => i.status === 'error')

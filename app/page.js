@@ -1,6 +1,6 @@
 'use client'
 import { useState, useEffect, useRef } from 'react'
-import { ArrowRight, Loader2, Download, Check, Zap, Sparkles, AlertTriangle, RotateCcw } from 'lucide-react'
+import { ArrowRight, Loader2, Download, Check, Zap, Sparkles, AlertTriangle, RotateCcw, Copy, Film } from 'lucide-react'
 import { toast } from 'sonner'
 
 const AD_CATEGORIES = [
@@ -363,7 +363,7 @@ function AuditPage({ audit, brand, url, selected, toggle, onGenerate }) {
       <div className="fixed bottom-0 left-0 right-0 z-50 border-t-[6px] border-black bg-[#fef200]">
         <div className="max-w-[1500px] mx-auto px-6 py-4 flex items-center justify-between gap-4">
           <div className="font-mono text-xs sm:text-sm font-bold uppercase">
-            ✦ {selected.size} format{selected.size===1?'':'s'} → ~{selected.size * 8}s gen time
+            ✦ {selected.size} format{selected.size===1?'':'s'} × 2 variants → ~{selected.size * 25}s gen time
           </div>
           <button onClick={onGenerate} disabled={selected.size===0} className="brut-btn-glow brut-press px-6 sm:px-10 py-4 text-lg sm:text-2xl font-display flex items-center gap-3">
             <Sparkles className="w-5 h-5" strokeWidth={3}/> Generate Ads <ArrowRight className="w-5 h-5" strokeWidth={3}/>
@@ -453,7 +453,8 @@ function AdCard({ item, brand }) {
   const aspectClass = 'aspect-square'
   if (item.status === 'pending' || item.status === 'running') {
     return (
-      <div className={`brut-card brut-shadow ${aspectClass} grid place-items-center bg-[#fef200]`}>
+      <div className={`brut-card brut-shadow ${aspectClass} grid place-items-center bg-[#fef200] relative`}>
+        <span className="absolute top-3 left-3 tag-pill" style={{background:'#0a0a0a', color:'#fef200'}}>V{item.variant || 1}</span>
         <div className="text-center px-4">
           <Loader2 className="w-8 h-8 animate-spin mx-auto mb-3" />
           <div className="font-display text-base uppercase">{item.label}</div>
@@ -464,7 +465,8 @@ function AdCard({ item, brand }) {
   }
   if (item.status === 'error') {
     return (
-      <div className={`brut-card brut-shadow ${aspectClass} grid place-items-center bg-white`}>
+      <div className={`brut-card brut-shadow ${aspectClass} grid place-items-center bg-white relative`}>
+        <span className="absolute top-3 left-3 tag-pill" style={{background:'#ff3366', color:'#fff'}}>V{item.variant || 1}</span>
         <div className="text-center px-4">
           <AlertTriangle className="w-8 h-8 mx-auto mb-2 text-[#ff3366]" />
           <div className="font-display text-base uppercase">{item.label}</div>
@@ -473,21 +475,62 @@ function AdCard({ item, brand }) {
       </div>
     )
   }
+  const safeBrand = (brand || 'brand').replace(/\s+/g, '-').toLowerCase()
+  const filename = `${safeBrand}-${item.formatId}-v${item.variant||1}.png`
+
+  const onCopy = async () => {
+    try {
+      const res = await fetch(item.url)
+      const blob = await res.blob()
+      const pngBlob = blob.type === 'image/png' ? blob : new Blob([await blob.arrayBuffer()], { type: 'image/png' })
+      if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
+        toast.error('Clipboard images not supported here')
+        return
+      }
+      await navigator.clipboard.write([ new ClipboardItem({ 'image/png': pngBlob }) ])
+      toast.success('Image copied to clipboard')
+    } catch (e) {
+      toast.error('Copy failed: ' + (e?.message || 'unknown'))
+    }
+  }
+
+  const onDownload = () => {
+    const a = document.createElement('a')
+    a.href = `/api/download?path=${encodeURIComponent(item.url)}&name=${encodeURIComponent(filename)}`
+    a.download = filename
+    document.body.appendChild(a); a.click(); a.remove()
+  }
+
+  const onAnimate = () => {
+    toast('MP4 animation coming soon', { description: 'Veo 3 video integration is queued — stay tuned.' })
+  }
+
   return (
-    <div className="brut-card brut-shadow group overflow-hidden">
+    <div className="brut-card brut-shadow group overflow-hidden relative">
+      <span className="absolute top-3 left-3 z-10 tag-pill" style={{background:'#0a0a0a', color:'#fef200'}}>V{item.variant || 1}</span>
       <div className={aspectClass + ' overflow-hidden border-b-4 border-black bg-black'}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={item.url} alt={item.label} className="w-full h-full object-cover" />
       </div>
-      <div className="p-4 flex items-center justify-between gap-3 bg-white">
-        <div>
-          <div className="font-display text-sm uppercase leading-tight">{item.label}</div>
-          <div className="font-mono text-[10px] uppercase opacity-70">{item.category}</div>
+      <div className="p-4 bg-white">
+        <div className="mb-3 min-w-0">
+          <div className="font-display text-sm uppercase leading-tight truncate">{item.label}</div>
+          <div className="font-mono text-[10px] uppercase opacity-70 truncate">{item.category}</div>
         </div>
-        <a href={`/api/download?path=${encodeURIComponent(item.url)}&name=${encodeURIComponent(brand+'-'+item.id+'.png')}`}
-           className="brut-btn brut-press px-3 py-2 text-xs flex items-center gap-1">
-          <Download className="w-3.5 h-3.5" strokeWidth={3}/> GET
-        </a>
+        <div className="grid grid-cols-3 gap-2">
+          <button onClick={onCopy} className="brut-btn brut-press py-2 text-[11px] flex items-center justify-center gap-1" title="Copy to clipboard">
+            <Copy className="w-3.5 h-3.5" strokeWidth={3}/> COPY
+          </button>
+          <button onClick={onDownload} className="brut-btn brut-press py-2 text-[11px] flex items-center justify-center gap-1" title="Download PNG">
+            <Download className="w-3.5 h-3.5" strokeWidth={3}/> SAVE
+          </button>
+          <button onClick={onAnimate} className="brut-press py-2 text-[11px] flex items-center justify-center gap-1 relative"
+            style={{background:'#ffffff', color:'#0a0a0a', border:'4px solid #0a0a0a', boxShadow:'4px 4px 0 #00e0ff', fontFamily:'Archivo Black, sans-serif', textTransform:'uppercase'}}
+            title="Animate to MP4 (coming soon)">
+            <Film className="w-3.5 h-3.5" strokeWidth={3}/> MP4
+            <span className="absolute -top-2 -right-2 tag-pill text-[8px] px-1.5 py-0.5" style={{background:'#00e0ff', color:'#0a0a0a', borderColor:'#0a0a0a'}}>SOON</span>
+          </button>
+        </div>
       </div>
     </div>
   )

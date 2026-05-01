@@ -73,9 +73,10 @@ Return JSON with this EXACT shape (no extra keys, no markdown fences):
 
 async def run_image(payload):
     prompt = payload['prompt']
-    quality = payload.get('quality', 'low')
+    quality = payload.get('quality', 'high')
+    n = int(payload.get('n', 1))
     img_gen = OpenAIImageGeneration(api_key=API_KEY)
-    images = await img_gen.generate_images(prompt=prompt, model='gpt-image-1', number_of_images=1, quality=quality)
+    images = await img_gen.generate_images(prompt=prompt, model='gpt-image-1', number_of_images=n, quality=quality)
     out = []
     for b in images:
         fname = f"{uuid.uuid4().hex}.png"
