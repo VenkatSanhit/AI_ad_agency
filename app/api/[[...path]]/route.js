@@ -117,20 +117,25 @@ async function handler(req, { params }) {
       const auditDoc = await dbi.collection('audits').findOne({ id: auditId })
       if (!auditDoc) return NextResponse.json({ ok: false, error: 'audit not found' }, { status: 404 })
 
+      // Normalize formats: accept ['headline_ads', ...] OR [{id, prompt?}, ...]
+      const fnorm = formats.map(f => typeof f === 'string' ? { id: f } : { id: f.id, prompt: f.prompt }).filter(f => FORMAT_META[f.id])
+      if (fnorm.length === 0) return NextResponse.json({ ok: false, error: 'no valid formats' }, { status: 400 })
+      const promptMap = Object.fromEntries(fnorm.map(f => [f.id, f.prompt && String(f.prompt).trim() ? String(f.prompt).trim() : null]))
+
       const jobId = uuidv4()
-      // For each selected format, create 2 variant items
-      const validFormats = formats.filter(f => FORMAT_META[f])
+      const validFormats = fnorm.map(f => f.id)
       const items = []
       for (const fid of validFormats) {
         for (let v = 1; v <= 2; v++) {
           items.push({
             id: uuidv4(), formatId: fid, variant: v,
             label: FORMAT_META[fid].label, category: FORMAT_META[fid].category,
-            status: 'pending'
+            status: 'pending',
+            prompt: promptMap[fid] || buildPrompt(auditDoc.audit, fid, auditDoc.brand)
           })
         }
       }
-      const job = { id: jobId, auditId, status: 'running', total: items.length, items, createdAt: new Date().toISOString() }
+      const job = { id: jobId, auditId, status: 'running', total: items.length, items, brand: auditDoc.brand, createdAt: new Date().toISOString() }
       await dbi.collection('jobs').insertOne(job)
 
       // fire-and-forget: kick off generation per FORMAT (each call returns 2 variants)
@@ -148,7 +153,7 @@ async function handler(req, { params }) {
                 { $set: { 'items.$[el].status': 'running' } },
                 { arrayFilters: [{ 'el.formatId': fid }] }
               )
-              const prompt = buildPrompt(auditDoc.audit, fid, auditDoc.brand)
+              const prompt = promptMap[fid] || buildPrompt(auditDoc.audit, fid, auditDoc.brand)
               const res = await runPython({ action: 'image', prompt, quality: 'high', n: 2 }, 240000)
               const imgs = res.images || []
               for (let i = 0; i < variantItems.length; i++) {
@@ -187,11 +192,103 @@ async function handler(req, { params }) {
     }
 
     // --- GET /api/jobs/:id ---
+    // --- GET /api/jobs/:id ---
     if (method === 'GET' && segs[0] === 'jobs' && segs[1]) {
       const dbi = await db()
       const job = await dbi.collection('jobs').findOne({ id: segs[1] }, { projection: { _id: 0 } })
       if (!job) return NextResponse.json({ ok: false, error: 'job not found' }, { status: 404 })
-      return NextResponse.json({ ok: true, job })
+      // also include the audit so /share and history pages don't need a 2nd call
+      let audit = null
+      if (job.auditId) {
+        const a = await dbi.collection('audits').findOne({ id: job.auditId }, { projection: { _id: 0 } })
+        if (a) audit = a
+      }
+      return NextResponse.json({ ok: true, job, audit })
+    }
+
+    // --- POST /api/preview-prompt {auditId, formatId} ---
+    if (method === 'POST' && route === 'preview-prompt') {
+      const body = await req.json()
+      const { auditId, formatId } = body || {}
+      if (!auditId || !formatId || !FORMAT_META[formatId]) return NextResponse.json({ ok: false, error: 'bad params' }, { status: 400 })
+      const dbi = await db()
+      const auditDoc = await dbi.collection('audits').findOne({ id: auditId })
+      if (!auditDoc) return NextResponse.json({ ok: false, error: 'audit not found' }, { status: 404 })
+      return NextResponse.json({ ok: true, prompt: buildPrompt(auditDoc.audit, formatId, auditDoc.brand) })
+    }
+
+    // --- POST /api/regenerate {jobId, itemId, prompt?} ---
+    if (method === 'POST' && route === 'regenerate') {
+      const body = await req.json()
+      const { jobId, itemId, prompt: customPrompt } = body || {}
+      if (!jobId || !itemId) return NextResponse.json({ ok: false, error: 'jobId and itemId required' }, { status: 400 })
+      const dbi = await db()
+      const job = await dbi.collection('jobs').findOne({ id: jobId })
+      if (!job) return NextResponse.json({ ok: false, error: 'job not found' }, { status: 404 })
+      const item = (job.items || []).find(i => i.id === itemId)
+      if (!item) return NextResponse.json({ ok: false, error: 'item not found' }, { status: 404 })
+      const auditDoc = await dbi.collection('audits').findOne({ id: job.auditId })
+      if (!auditDoc) return NextResponse.json({ ok: false, error: 'audit gone' }, { status: 404 })
+
+      const finalPrompt = (customPrompt && String(customPrompt).trim())
+        || item.prompt
+        || buildPrompt(auditDoc.audit, item.formatId, auditDoc.brand)
+
+      // mark as running
+      await dbi.collection('jobs').updateOne(
+        { id: jobId, 'items.id': itemId },
+        { $set: { 'items.$.status': 'running', 'items.$.error': null, 'items.$.prompt': finalPrompt, 'items.$.url': null, 'items.$.filename': null, 'updatedAt': new Date().toISOString() } }
+      )
+      // also reset job status to running if it was done/error
+      await dbi.collection('jobs').updateOne({ id: jobId }, { $set: { status: 'running' } })
+
+      // fire-and-forget single image gen
+      ;(async () => {
+        try {
+          const res = await runPython({ action: 'image', prompt: finalPrompt, quality: 'high', n: 1 }, 180000)
+          const img = res.images?.[0]
+          if (!img) throw new Error('no image returned')
+          await dbi.collection('jobs').updateOne(
+            { id: jobId, 'items.id': itemId },
+            { $set: { 'items.$.status': 'done', 'items.$.url': img.url, 'items.$.filename': img.filename, 'items.$.error': null } }
+          )
+        } catch (e) {
+          await dbi.collection('jobs').updateOne(
+            { id: jobId, 'items.id': itemId },
+            { $set: { 'items.$.status': 'error', 'items.$.error': String(e.message || e) } }
+          )
+        } finally {
+          // recompute job status
+          const final = await dbi.collection('jobs').findOne({ id: jobId })
+          const anyRunning = final.items.some(i => i.status === 'running' || i.status === 'pending')
+          if (!anyRunning) {
+            const allErr = final.items.every(i => i.status === 'error')
+            await dbi.collection('jobs').updateOne({ id: jobId }, { $set: { status: allErr ? 'error' : 'done', finishedAt: new Date().toISOString() } })
+          }
+        }
+      })().catch(e => console.error('regen error', e))
+
+      return NextResponse.json({ ok: true })
+    }
+
+    // --- GET /api/history ---
+    if (method === 'GET' && route === 'history') {
+      const dbi = await db()
+      const audits = await dbi.collection('audits').find({}, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(50).toArray()
+      // attach the latest job (if any) for each audit
+      const out = []
+      for (const a of audits) {
+        const job = await dbi.collection('jobs').find({ auditId: a.id }, { projection: { _id: 0, id: 1, status: 1, total: 1, items: 1, createdAt: 1 } }).sort({ createdAt: -1 }).limit(1).toArray()
+        const j = job[0] || null
+        const thumbs = j ? (j.items || []).filter(i => i.status === 'done' && i.url).slice(0, 4).map(i => i.url) : []
+        out.push({
+          id: a.id, brand: a.brand, url: a.url, createdAt: a.createdAt,
+          tone: a.audit?.tone || [], colors: a.audit?.colors || [],
+          tagline: a.audit?.tagline || '',
+          latestJob: j ? { id: j.id, status: j.status, total: j.total, doneCount: (j.items||[]).filter(i=>i.status==='done').length, thumbs } : null,
+        })
+      }
+      return NextResponse.json({ ok: true, audits: out })
     }
 
     // --- GET /api/download?path=/generated/xxx.png&name=foo.png ---
