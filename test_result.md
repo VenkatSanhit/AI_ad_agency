@@ -167,6 +167,61 @@ backend:
         -working: true
         -agent: "testing"
         -comment: "✅ AUTOMATED TEST PASSED (13/13 tests). Tested: (1) Valid path downloaded 1.15MB PNG with Content-Type: image/png and Content-Disposition: attachment. (2) Invalid path /etc/passwd → 400 (security validation working). (3) Non-existent file → 404. All cases working correctly."
+  - task: "GET /api/jobs/:id now also returns audit"
+    implemented: true
+    working: true
+    file: "/app/app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Response shape changed from {ok,job} to {ok,job,audit}. Audit fetched by job.auditId so /share and history pages can render in one call."
+  - task: "POST /api/preview-prompt — return auto-built prompt for a {auditId, formatId}"
+    implemented: true
+    working: true
+    file: "/app/app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Used by the prompt editor in Page 2. Returns {ok:true, prompt:string}. 400 on missing/invalid params. 404 on bad auditId."
+  - task: "POST /api/generate accepts custom prompts via formats:[{id, prompt}]"
+    implemented: true
+    working: true
+    file: "/app/app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "formats can now be either ['headline_ads', ...] OR [{id:'headline_ads', prompt:'custom...'}, ...]. Custom prompts override the auto-built prompt. Items now also store the prompt that was used."
+  - task: "POST /api/regenerate — re-render single card"
+    implemented: true
+    working: true
+    file: "/app/app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Body: {jobId, itemId, prompt?}. Marks the item running, fires single image gen, updates item to done/error, recomputes job.status when no items are still running. 400 on missing jobId/itemId, 404 on bad ids."
+  - task: "GET /api/history — list past audits with latest job summary"
+    implemented: true
+    working: true
+    file: "/app/app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        -working: true
+        -agent: "main"
+        -comment: "Returns {audits:[{id, brand, url, tone, colors, tagline, createdAt, latestJob:{id,status,total,doneCount,thumbs}}]} sorted desc by createdAt, capped at 50."
 
 frontend:
   - task: "Brutalist 3-page flow (Input → Audit/Selection → Gallery)"
